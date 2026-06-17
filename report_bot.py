@@ -39,6 +39,7 @@ class ReportClient(discord.Client):
 
     async def setup_hook(self):
         self.add_view(ReportView())  # persistent button
+        self.add_view(CloseView())   # persistent admin close button
         guild = discord.Object(id=GUILD_ID)
         self.tree.copy_global_to(guild=guild)
         await self.tree.sync(guild=guild)
@@ -89,9 +90,11 @@ async def run_report(guild: discord.Guild, reporter: discord.Member, channel: di
     try:
         msg = await client.wait_for("message", check=reason_check, timeout=REASON_TIMEOUT)
     except asyncio.TimeoutError:
-        await channel.send("No response. Report cancelled. This channel will be removed shortly.")
-        await asyncio.sleep(15)
-        await channel.delete(reason="Report timed out")
+        await channel.send(
+            "No response from the reporter within 5 minutes. Closing this channel."
+        )
+        await asyncio.sleep(10)
+        await channel.delete(reason="Reporter did not respond in time")
         return
 
     token, reason = parse_target_and_reason(msg.content, msg.mentions)
@@ -111,13 +114,14 @@ async def run_report(guild: discord.Guild, reporter: discord.Member, channel: di
     # DM the reported player
     dm_text = (
         f"You have been reported in **{guild.name}**.\n\n"
-        f"**Reason:** {reason}\n\n"
-        f"Reply to this message with proof of the kill, showing **5 seconds before "
-        f"and after** it. You can either:\n"
+        f"You need to provide proof of your kill on **{reporter.display_name}**.\n\n"
+        f"**Clip the past 3 minutes of your gameplay right now** so you don't lose it. "
+        f"Then, when you have time, trim it to show **5 seconds before and after** that "
+        f"kill and send it back within **{CLIP_TIMEOUT // 60} minutes**.\n\n"
+        f"You can either:\n"
         f"- **Upload a video file** directly here, or\n"
         f"- **Send a Streamable link** if the file is too large to upload "
-        f"(Discord caps uploads at ~10 MB without Nitro).\n\n"
-        f"You have **{CLIP_TIMEOUT // 60} minutes** to respond."
+        f"(Discord caps uploads at ~10 MB without Nitro)."
     )
     try:
         await target.send(dm_text)
@@ -172,6 +176,30 @@ async def run_report(guild: discord.Guild, reporter: discord.Member, channel: di
 
 # ---------- button + panel ----------
 
+class CloseView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(
+        label="Close Report",
+        style=discord.ButtonStyle.danger,
+        emoji="\U0001F512",  # lock
+        custom_id="reportbot:close",
+    )
+    async def close_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        is_admin = interaction.user.guild_permissions.administrator
+        admin_role = interaction.guild.get_role(ADMIN_ROLE_ID)
+        if admin_role and admin_role in interaction.user.roles:
+            is_admin = True
+        if not is_admin:
+            await interaction.response.send_message(
+                "Only admins can close this report.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message("Closing this channel...", ephemeral=True)
+        await interaction.channel.delete(reason=f"Report closed by {interaction.user}")
+
+
 class ReportView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
@@ -211,6 +239,12 @@ class ReportView(discord.ui.View):
             return
 
         await interaction.followup.send(f"Report channel created: {channel.mention}", ephemeral=True)
+        close_embed = discord.Embed(
+            title="Admin Controls",
+            description="Admins can close (delete) this report channel when finished.",
+            color=discord.Color.dark_grey(),
+        )
+        await channel.send(embed=close_embed, view=CloseView())
         asyncio.create_task(run_report(guild, reporter, channel))
 
 
